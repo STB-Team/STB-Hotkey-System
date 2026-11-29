@@ -64,6 +64,13 @@ downloads instead, so the installer is optional -- the script builds it either w
 [`dist/SKSE/Plugins`](dist/SKSE/Plugins). Set `bDebugLog = 1` there to get verbose
 diagnostics in `Documents/My Games/Skyrim Special Edition/SKSE/STB_HotkeySystem.log`.
 
+## Maintenance notes
+
+- Input and Favorites hooks publish the original handler before replacing the vtable
+  slot (`stle::write_vfunc`); thunks acquire-load it and guard against null. Installation
+  stays at `kDataLoaded`: moving it earlier is not required to close the publication race
+  and would expose input filtering before settings/resources are loaded.
+
 ## License
 
 **GPL-3.0** — see [LICENSE](LICENSE).

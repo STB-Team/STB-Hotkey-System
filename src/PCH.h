@@ -5,6 +5,8 @@
 #include "RE/Skyrim.h"
 #include "SKSE/SKSE.h"
 
+#include "VTableHook.h"
+
 #include <map>
 #include <sstream>
 #include <unordered_map>
@@ -35,12 +37,6 @@ namespace stle
 		T::func = trampoline.write_call<5>(a_src, T::thunk);
 	}
 
-	template <class F, std::size_t idx, class T>
-	void write_vfunc()
-	{
-		REL::Relocation<std::uintptr_t> vtbl{ F::VTABLE[0] };
-		T::func = vtbl.write_vfunc(idx, T::thunk);
-	}
 }
 #define DLLEXPORT __declspec(dllexport)
 

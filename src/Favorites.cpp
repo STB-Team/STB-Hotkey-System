@@ -4,10 +4,13 @@
 #include "InventoryIcons.h"
 #include "Settings.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace HKS::Favorites
 {
@@ -130,12 +133,36 @@ namespace HKS::Favorites
 				return;
 			}
 
-			// Plain items aren't in changes->entryList yet, but the game's SetFavorite
-			// finds-or-creates the real entry from object alone -- so hand it a throwaway
-			// entry keyed only by the bound object (extraLists stays null -> dtor is a
-			// no-op). This mirrors how the inventory menu favorites an item.
-			RE::InventoryEntryData ied{ bound, 0 };
-			changes->SetFavorite(std::addressof(ied), nullptr);
+			// Hand SetFavorite (REL::ID 15858) the item's real row and one of its real extra
+			// lists whenever it has any -- what the inventory menu itself passes on F.
+			//
+			// Without a list it picks the first copy that is not worn, and when every copy
+			// IS worn it makes a new list for "the rest" with a count of total - worn. That
+			// count is 0, which it leaves at the list's default of 1: a phantom copy of the
+			// item. PickupWatch lands exactly there when a durability mod swaps out the worn
+			// weapon for a degraded one, so every stage of wear left one more sword behind.
+			//
+			// A row with no lists at all is a plain stack with nothing worn; there the
+			// throwaway row is safe, and SetFavorite makes the one list it needs.
+			RE::InventoryEntryData* row = nullptr;
+			RE::ExtraDataList*      list = nullptr;
+			if (changes->entryList) {
+				for (auto* entry : *changes->entryList) {
+					if (entry && entry->object == bound) {
+						row = entry;
+						if (entry->extraLists && !entry->extraLists->empty()) {
+							list = entry->extraLists->front();
+						}
+						break;
+					}
+				}
+			}
+			if (row && list) {
+				changes->SetFavorite(row, list);
+			} else {
+				RE::InventoryEntryData ied{ bound, 0 };
+				changes->SetFavorite(std::addressof(ied), nullptr);
+			}
 			MarkFavorited(a_form);
 			logger::info("favorited item {:08X}", a_form);
 			RefreshOpenItemList();
@@ -231,6 +258,66 @@ namespace HKS::Favorites
 		return Query(a_form) == State::kFavorited;
 	}
 
+	ItemId FollowStar(const ItemId& a_id)
+	{
+		auto* form = RE::TESForm::LookupByID(a_id.form);
+		auto* bound = form ? form->As<RE::TESBoundObject>() : nullptr;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* changes = (bound && player) ? player->GetInventoryChanges() : nullptr;
+		if (!changes || !changes->entryList) {
+			return a_id;
+		}
+
+		struct Copy
+		{
+			RE::FormID   ench = 0;
+			std::int32_t health = 0;
+		};
+		std::vector<Copy> starred;
+		for (auto* entry : *changes->entryList) {
+			if (!entry || entry->object != bound || !entry->extraLists) {
+				continue;
+			}
+			for (auto* xl : *entry->extraLists) {
+				if (!xl || !xl->HasType(RE::ExtraDataType::kHotkey)) {
+					continue;
+				}
+				Copy c;
+				if (auto* e = xl->GetByType<RE::ExtraEnchantment>(); e && e->enchantment) {
+					c.ench = e->enchantment->GetFormID();
+				}
+				if (auto* h = xl->GetByType<RE::ExtraHealth>()) {
+					c.health = static_cast<std::int32_t>(std::lround(h->health * 100.0f));
+				}
+				if (c.ench == a_id.ench) {
+					return a_id;  // the bound copy still carries the star
+				}
+				if (std::none_of(starred.begin(), starred.end(), [&](const Copy& o) { return o.ench == c.ench; })) {
+					starred.push_back(c);
+				}
+			}
+		}
+
+		auto*  mgr = HotkeyManager::GetSingleton();
+		ItemId target;
+		int    candidates = 0;
+		for (const auto& c : starred) {
+			const ItemId t{ a_id.form, c.ench, 0, c.health, a_id.hands };
+			if (mgr->FindByItem(t)) {
+				continue;  // that copy has a hotkey of its own
+			}
+			target = t;
+			++candidates;
+		}
+		if (candidates != 1 || !mgr->Retarget(a_id, target)) {
+			return a_id;
+		}
+		logger::info("hotkey {:08X}: followed the star to its new enchantment {:08X} -> {:08X}",
+			a_id.form, a_id.ench, target.ench);
+		InventoryIcons::MarkDirty();
+		return target;
+	}
+
 	bool PruneUnfavorited()
 	{
 		auto* mgr = HotkeyManager::GetSingleton();
@@ -247,6 +334,11 @@ namespace HKS::Favorites
 				}
 				if (WithinFavoriteGrace(id.form)) {
 					continue;  // just favorited -- let the list settle before judging it
+				}
+
+				// Enchanted since it was bound: the bind follows the star to the new copy.
+				if (FollowStar(id).ench != id.ench) {
+					changed = true;
 				}
 
 				const auto state = Query(id.form);

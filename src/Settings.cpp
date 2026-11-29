@@ -26,6 +26,14 @@ namespace HKS
 			_groupModifier = 0;
 		}
 
+		_padAssignModifier = static_cast<std::uint32_t>(
+			ini.GetLongValue("Assignment", "iGamepadModifier", static_cast<long>(_padAssignModifier)));
+		_padGroupModifier = static_cast<std::uint32_t>(
+			ini.GetLongValue("Assignment", "iGamepadGroupModifier", static_cast<long>(_padGroupModifier)));
+		if (_padGroupModifier == _padAssignModifier) {
+			_padGroupModifier = 0;
+		}
+
 		_enableChords = ini.GetBoolValue("Assignment", "bEnableChords", _enableChords);
 
 		_blockMenuKeys = ini.GetBoolValue("Assignment", "bBlockMenuKeys", _blockMenuKeys);
@@ -39,7 +47,9 @@ namespace HKS
 		_debugLog = ini.GetBoolValue("Debug", "bDebugLog", _debugLog);
 
 		_rememberHand = ini.GetBoolValue("Gameplay", "bRememberHand", _rememberHand);
-		_equipMode = static_cast<int>(ini.GetLongValue("Gameplay", "iEquipMode", _equipMode));
+		_padHotkeyMode = static_cast<int>(ini.GetLongValue("Gameplay", "iGamepadHotkeyMode", _padHotkeyMode));
+		_padHotkeyModifier = static_cast<std::uint32_t>(
+			ini.GetLongValue("Gameplay", "iGamepadHotkeyModifier", static_cast<long>(_padHotkeyModifier)));
 
 		_iconAfterName = ini.GetBoolValue("Icons", "bAfterName", _iconAfterName);
 		_iconScale = static_cast<float>(ini.GetDoubleValue("Icons", "fScale", _iconScale));
@@ -62,8 +72,15 @@ namespace HKS
 		_iconXFav = static_cast<float>(ini.GetDoubleValue("IconsFavorites", "fX", _iconX));
 		_iconGapFav = static_cast<float>(ini.GetDoubleValue("IconsFavorites", "fGap", _iconGap));
 
-		logger::info("settings loaded: modifier=0x{:X} group=0x{:X} blockMenuKeys={} chords={} rememberHand={}",
-			_assignModifier, _groupModifier, _blockMenuKeys, _enableChords, _rememberHand);
+		_iconsWidget = ini.GetBoolValue("IconsWidget", "bShow", _iconsWidget);
+		_iconAnchorWidget = static_cast<int>(ini.GetLongValue("IconsWidget", "iAnchor", _iconAnchorWidget));
+		_iconScaleWidget = static_cast<float>(ini.GetDoubleValue("IconsWidget", "fScale", _iconScaleWidget));
+		_iconXWidget = static_cast<float>(ini.GetDoubleValue("IconsWidget", "fX", _iconXWidget));
+		_iconYWidget = static_cast<float>(ini.GetDoubleValue("IconsWidget", "fY", _iconYWidget));
+
+		logger::info("settings loaded: modifier=0x{:X} group=0x{:X} pad={}/{} padMode={} padModifier={} blockMenuKeys={} chords={} rememberHand={}",
+			_assignModifier, _groupModifier, _padAssignModifier, _padGroupModifier, _padHotkeyMode, _padHotkeyModifier,
+			_blockMenuKeys, _enableChords, _rememberHand);
 		logger::info("icons: show inv/cont/magic/fav={}/{}/{}/{} handLabel={} afterName={} scale={} Y={} X={}/{}/{}/{} gap={}/{}/{}/{}",
 			_iconsInv, _iconsCont, _iconsMagic, _iconsFav, _showHandLabel, _iconAfterName, _iconScale, _iconY,
 			_iconX, _iconXCont, _iconXMagic, _iconXFav, _iconGap, _iconGapCont, _iconGapMagic, _iconGapFav);

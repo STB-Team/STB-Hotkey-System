@@ -38,7 +38,12 @@ namespace HKS
 		// Drop the item from whichever chord holds it; a chord left with no items goes too.
 		bool RemoveByItem(const ItemId& a_id);
 
-		// Exact identity lookup (form + ench + health all equal) across every group member.
+		// Point a bound item at another copy of the same base object -- the enchanted copy
+		// it became at the enchanting table (see Favorites::FollowStar) -- keeping its chord,
+		// its place in a group and the hand it remembers.
+		bool Retarget(const ItemId& a_from, const ItemId& a_to);
+
+		// Identity lookup (form + enchantment, see ItemId::Same) across every group member.
 		[[nodiscard]] const Hotkey* FindByItem(const ItemId& a_id) const;
 
 		// Match by base form only (any instance). Used where the list only ever shows the

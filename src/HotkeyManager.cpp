@@ -90,6 +90,22 @@ namespace HKS
 		return DetachItem(_hotkeys, a_id);
 	}
 
+	bool HotkeyManager::Retarget(const ItemId& a_from, const ItemId& a_to)
+	{
+		std::scoped_lock lk(_lock);
+		for (auto& h : _hotkeys) {
+			for (auto& i : h.items) {
+				if (i.Same(a_from)) {
+					const auto hands = i.hands;
+					i = a_to;
+					i.hands = hands;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	const Hotkey* HotkeyManager::FindByItem(const ItemId& a_id) const
 	{
 		std::scoped_lock lk(_lock);

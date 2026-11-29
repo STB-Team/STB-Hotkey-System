@@ -1,6 +1,7 @@
 #include "MenuAssign.h"
 
 #include "KeyConflict.h"
+#include "Modifiers.h"
 #include "Settings.h"
 
 #include <algorithm>
@@ -90,19 +91,39 @@ namespace HKS::MenuAssign
 
 	namespace
 	{
+		// The control keys of the open assign menu. Read on the UI thread, and only ever
+		// looked up from the input side.
+		//
+		// MenuUsesKey runs from the input dispatch, for every event, and used to read the
+		// movie right there. That crashed inside Scaleform -- an access violation deep in the
+		// AS2 member lookup under MenuControls::ProcessEvent, reported from an inventory menu
+		// after 45 minutes of play. A menu with none of these keys was the worst case:
+		// nothing got cached, so the movie was read on every single input event for as long
+		// as the menu stayed open. Scaleform is touched from SKSE's UI tasks instead, the
+		// safe point every other movie access in this plugin goes through.
 		struct MenuKeys
 		{
-			std::string                menu;  // the menu they were read from; empty = nothing cached
+			std::string                menu;  // the menu they were read from; empty = nothing yet
 			std::vector<std::uint32_t> keys;
+			std::uint32_t              reads = 0;  // reads requested for this opening
+			bool                       pending = false;
+			// The device the menu was drawing for when they were read. SkyUI loads its
+			// pc or gamepad keys by the platform it is on, so a switch to the other device
+			// means reading them again.
+			RE::INPUT_DEVICE           device = RE::INPUT_DEVICE::kNone;
 		};
+
+		// SkyUI loads a menu's config a moment after the menu opens, so a read can come back
+		// empty. It is asked for again by later input -- never in a loop -- up to this many
+		// times per opening; a menu that has no such keys stops being read after that.
+		constexpr std::uint32_t kMaxReads = 30;
 
 		std::mutex g_menuKeysLock;
 		MenuKeys   g_menuKeys;
 
 		// Control keycodes a SkyUI-shaped menu keeps on its own object: the item menus'
 		// equip mode, tab switch, search and sort keys, and the group keys of SkyUI-derived
-		// favorites menus. Empty while none are set -- the menu loads its config a moment
-		// after it opens, and an empty read must not be cached as "uses nothing".
+		// favorites menus. UI thread only.
 		std::vector<std::uint32_t> ReadMenuKeys(RE::GFxMovieView* a_movie, bool a_favorites)
 		{
 			std::vector<std::uint32_t> keys;
@@ -133,6 +154,16 @@ namespace HKS::MenuAssign
 					}
 				}
 			}
+			// The tab switch and sort order SkyUI actually acts on live on the lists, which
+			// load them on their own: InventoryLists.handleInput toggles the tab on its own
+			// _switchTabKey (Back on a gamepad). Reading only the menu's copy left Back to us
+			// in the barter menu, and the tabs could not be switched with a controller.
+			RE::GFxValue lists;
+			if (menu.GetMember("inventoryLists", &lists) && lists.IsObject()) {
+				for (const char* name : { "_switchTabKey", "_sortOrderKey", "_searchKey" }) {
+					add(lists, name);
+				}
+			}
 			return keys;
 		}
 
@@ -144,49 +175,83 @@ namespace HKS::MenuAssign
 					a_menu, KeyConflict::KeyName(a_modifier), a_modifier, a_what);
 			}
 		}
-	}
 
-	bool MenuUsesKey(std::uint32_t a_scancode)
-	{
-		if (a_scancode == 0) {
-			return false;
-		}
-		auto* ui = RE::UI::GetSingleton();
-		if (!ui) {
-			return false;
-		}
-		for (const auto& t : kTargets) {
-			if (!ui->IsMenuOpen(t.menu)) {
-				continue;
+		// Runs as a UI task. Reads whichever assign menu is open when it gets to run.
+		void ReadOnUiThread()
+		{
+			const char*                menuName = nullptr;
+			std::vector<std::uint32_t> keys;
+			if (auto* ui = RE::UI::GetSingleton()) {
+				for (const auto& t : kTargets) {
+					if (!ui->IsMenuOpen(t.menu)) {
+						continue;
+					}
+					auto menu = ui->GetMenu(t.menu);
+					if (menu && menu->uiMovie) {
+						keys = ReadMenuKeys(menu->uiMovie.get(), std::string_view{ t.menu } == "FavoritesMenu");
+						menuName = t.menu;
+					}
+					break;
+				}
 			}
+
 			std::scoped_lock lk(g_menuKeysLock);
-			if (g_menuKeys.menu != t.menu) {
-				auto menu = ui->GetMenu(t.menu);
-				if (!menu || !menu->uiMovie) {
-					return false;
-				}
-				auto keys = ReadMenuKeys(menu->uiMovie.get(), std::string_view{ t.menu } == "FavoritesMenu");
-				if (keys.empty()) {
-					return false;  // config not loaded yet -- ask again on the next event
-				}
-				g_menuKeys.menu = t.menu;
-				g_menuKeys.keys = std::move(keys);
-				LogYield(t.menu, g_menuKeys.keys, Settings::AssignModifier(), "assign modifier");
-				LogYield(t.menu, g_menuKeys.keys, Settings::GroupModifier(), "group modifier");
+			g_menuKeys.pending = false;
+			if (keys.empty()) {
+				return;  // config not loaded yet, or a menu without such keys
 			}
-			return std::find(g_menuKeys.keys.begin(), g_menuKeys.keys.end(), a_scancode) != g_menuKeys.keys.end();
+			g_menuKeys.menu = menuName;
+			g_menuKeys.keys = std::move(keys);
+			g_menuKeys.device = Modifiers::MenuDevice();
+			LogYield(menuName, g_menuKeys.keys, Settings::AssignModifier(), "assign modifier");
+			LogYield(menuName, g_menuKeys.keys, Settings::GroupModifier(), "group modifier");
+			LogYield(menuName, g_menuKeys.keys, Settings::GamepadAssignModifier(), "gamepad assign modifier");
+			LogYield(menuName, g_menuKeys.keys, Settings::GamepadGroupModifier(), "gamepad group modifier");
 		}
-		return false;
+
+		// Queue a read unless one is on its way, the keys are in, or this opening has used up
+		// its reads. Caller holds g_menuKeysLock.
+		void RequestRead()
+		{
+			if (g_menuKeys.pending || !g_menuKeys.menu.empty() || g_menuKeys.reads >= kMaxReads) {
+				return;
+			}
+			auto* task = SKSE::GetTaskInterface();
+			if (!task) {
+				return;
+			}
+			g_menuKeys.pending = true;
+			++g_menuKeys.reads;
+			task->AddUITask([]() { ReadOnUiThread(); });
+		}
 	}
 
-	std::uint32_t UsableModifier(std::uint32_t a_scancode)
+	bool MenuUsesKey(std::uint32_t a_code)
 	{
-		return MenuUsesKey(a_scancode) ? 0 : a_scancode;
+		if (a_code == 0) {
+			return false;
+		}
+		std::scoped_lock lk(g_menuKeysLock);
+		if (!g_menuKeys.menu.empty() && g_menuKeys.device != Modifiers::MenuDevice()) {
+			// Player picked up the other device: read the keys for it.
+			const bool pending = g_menuKeys.pending;
+			g_menuKeys = {};
+			g_menuKeys.pending = pending;
+		}
+		if (g_menuKeys.menu.empty()) {
+			RequestRead();
+			return false;  // not read yet -- the next event asks again
+		}
+		return std::find(g_menuKeys.keys.begin(), g_menuKeys.keys.end(), a_code) != g_menuKeys.keys.end();
 	}
 
 	void InvalidateMenuKeys()
 	{
 		std::scoped_lock lk(g_menuKeysLock);
+		// A read already queued still lands, and reads whatever menu is open by then.
+		const bool pending = g_menuKeys.pending;
 		g_menuKeys = {};
+		g_menuKeys.pending = pending;
+		RequestRead();
 	}
 }

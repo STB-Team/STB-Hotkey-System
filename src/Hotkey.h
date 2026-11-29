@@ -94,13 +94,19 @@ namespace HKS
 		// at once, so "the" uid read off it is whichever came last and changes as copies
 		// are picked up or used. Matching on it made bindings on looted gear (looted items
 		// carry ExtraUniqueID; crafted ones usually don't) silently stop resolving.
-		// Enchantment/temper are safe: they always force their own single-list row.
+		// health (the temper) is not compared either: it is not a stable property of the
+		// item. Smithing raises it, and degradation mods rewrite it on worn gear with every
+		// hit (Loot and Degradation, through WornObject.SetItemHealthPercent). Matching on it
+		// made a bound cuirass stop being "the same item" after one fight -- its keycap
+		// vanished and its hotkey could no longer take it off. It is still recorded, and the
+		// equip code prefers the copy that has it (see EquipDispatch::FindInstanceList).
+		// The enchantment is safe: it forces its own row and does not change.
 		// `hands` is likewise not compared: re-binding the same item to the same chord has
 		// to keep reading as "the same hotkey" (that is what toggles it off) even when the
 		// player happens to be holding it differently than they were last time.
 		[[nodiscard]] bool Same(const ItemId& a_rhs) const
 		{
-			return form == a_rhs.form && ench == a_rhs.ench && health == a_rhs.health;
+			return form == a_rhs.form && ench == a_rhs.ench;
 		}
 	};
 

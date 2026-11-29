@@ -34,6 +34,20 @@ namespace HKS
 			_groupModifier = 0;
 		}
 
+		// The same two on a gamepad, as SkyUI key codes (266 + button; see Modifiers). Held
+		// in an assign menu, a button press binds that button, and the hotkey then fires on
+		// the button alone, exactly like a keyboard bind. 0 turns one off. Defaults Start
+		// (270) and Back (271): the rest of the pad is menu navigation and SkyUI's sort keys.
+		static std::uint32_t GamepadAssignModifier() { return _padAssignModifier; }
+		static std::uint32_t GamepadGroupModifier() { return _padGroupModifier; }
+
+		// How a gamepad hotkey fires in game (see GamepadGate):
+		//   0 = the button alone, like a key; whatever the button does in game happens too
+		//   1 = only while GamepadHotkeyModifier is held, and then the button's own action
+		//       is withheld
+		static int           GamepadHotkeyMode() { return _padHotkeyMode; }
+		static std::uint32_t GamepadHotkeyModifier() { return _padHotkeyModifier; }  // SkyUI key code
+
 		// While an assign modifier is held in an item menu, withhold menu keys from the
 		// menu itself, so binding Ctrl+E doesn't also equip the item, Ctrl+R doesn't drop
 		// it and Ctrl+F doesn't un-favorite it. The cancel control is always let through
@@ -75,13 +89,6 @@ namespace HKS
 		// keeps the old behaviour.
 		static bool RememberHand() { return _rememberHand; }
 
-		// How item equips are applied (hidden, for chasing equip bugs):
-		//   0 = the way the game's own favorites hotkeys do it: immediately, then the
-		//       model update and shield step FavoritesMenu::UseQuickslotItem runs
-		//   1 = immediately while weapons are sheathed, queued while drawn, no model update
-		//   2 = always queued (EquipObject's default)
-		static int EquipMode() { return _equipMode; }
-
 		// Keycap rendering (tweak live: edit the INI, reopen the menu). Each list lays out
 		// differently, so Show/X/Gap are per menu kind; the rest is shared.
 		enum class MenuKind
@@ -110,6 +117,15 @@ namespace HKS
 				return _iconsInv;
 			}
 		}
+
+		// Keycaps in STB Widgets' equipment widget (see WidgetKeycaps): on or off, where
+		// (1 = centred under the slot's item icon, 0 = just before the item's name, 2 = just
+		// after it), size, and the horizontal and vertical offsets from there.
+		static bool  WidgetIcons() { return _iconsWidget; }
+		static int   WidgetIconAnchor() { return _iconAnchorWidget; }
+		static float WidgetIconScale() { return _iconScaleWidget; }
+		static float WidgetIconX() { return _iconXWidget; }
+		static float WidgetIconY() { return _iconYWidget; }
 
 		// Draw R / L after the keycap for a bind that remembers a hand.
 		static bool  ShowHandLabel() { return _showHandLabel; }
@@ -147,6 +163,10 @@ namespace HKS
 		static inline std::uint32_t _assignModifier = 0x1D;
 		static inline std::uint32_t _groupModifier = 0x2A;
 		static inline bool          _groupsDisabled = false;
+		static inline std::uint32_t _padAssignModifier = 270;
+		static inline std::uint32_t _padGroupModifier = 271;
+		static inline int           _padHotkeyMode = 0;
+		static inline std::uint32_t _padHotkeyModifier = 274;  // LB
 		static inline bool          _blockMenuKeys = true;
 		static inline bool          _showAssignHint = true;
 		static inline bool          _enableChords = true;
@@ -154,7 +174,6 @@ namespace HKS
 		static inline bool          _warnKeyConflict = true;
 		static inline bool          _debugLog = false;
 		static inline bool          _rememberHand = true;
-		static inline int           _equipMode = 0;
 		static inline bool          _iconsInv = true;
 		static inline bool          _iconsCont = true;
 		static inline bool          _iconsMagic = true;
@@ -173,5 +192,10 @@ namespace HKS
 		static inline float         _iconGapMagic = 20.0f;
 		static inline float         _iconXFav = 40.0f;
 		static inline float         _iconGapFav = 20.0f;
+		static inline bool          _iconsWidget = true;
+		static inline int           _iconAnchorWidget = 1;
+		static inline float         _iconScaleWidget = 75.0f;
+		static inline float         _iconXWidget = 0.0f;
+		static inline float         _iconYWidget = 2.0f;
 	};
 }

@@ -120,7 +120,7 @@ namespace HKS::EquipDispatch
 		//
 		// A deferred Update3DModel after a queued swap was tried as well and stripped the
 		// enchantment glow off weapons; this is the synchronous one, right after an
-		// immediate equip, in the order the game uses. iEquipMode keeps the older modes.
+		// immediate equip, in the order the game uses.
 		//
 		// In the equip core (REL::ID 37963) the queue flag lands in params+0x20 and picks
 		// Character::sub_1405F82E0 over sub_14060B9E0. CommonLib's ObjectEquipParams calls
@@ -131,25 +131,6 @@ namespace HKS::EquipDispatch
 		void EquipItem(RE::ActorEquipManager* a_em, RE::Actor* a_actor, RE::TESBoundObject* a_object,
 			RE::ExtraDataList* a_xl = nullptr, std::uint32_t a_count = 1, const RE::BGSEquipSlot* a_slot = nullptr)
 		{
-			const auto mode = Settings::EquipMode();
-
-			// Only wearables can go through the queue. The queued branch (REL::ID 36676)
-			// hands books, food and potions to the direct one and silently drops the rest --
-			// misc items, keys, soul gems -- which the direct branch would still turn into
-			// an equip event (the "cannot equip" message comes with it, as in vanilla).
-			// Mods listening for that event on a misc item need it to arrive.
-			const bool queueable = a_object->Is(RE::FormType::Weapon) || a_object->Is(RE::FormType::Armor) ||
-			                       a_object->Is(RE::FormType::Light) || a_object->Is(RE::FormType::Ammo) ||
-			                       a_object->Is(RE::FormType::Scroll) || a_object->Is(RE::FormType::Projectile);
-
-			bool queue = false;
-			if (queueable && mode == 1) {
-				auto* state = a_actor->AsActorState();
-				queue = state && state->IsWeaponDrawn();
-			} else if (queueable && mode == 2) {
-				queue = true;
-			}
-
 			// The game's shield restore is broken, so do it here. Equipping a two-hander
 			// makes the player remember what was in each hand (lastOneHandItems: 0 = left,
 			// 1 = right); equipping a one-hand item afterwards gives back the other hand's.
@@ -175,7 +156,7 @@ namespace HKS::EquipDispatch
 			}
 
 			a_em->EquipObject(a_actor, a_object, a_xl, a_count, a_slot,
-				queue,  // queueEquip
+				false,  // queueEquip
 				false,  // forceEquip
 				true,   // playSounds
 				false); // applyNow
@@ -191,27 +172,22 @@ namespace HKS::EquipDispatch
 				}
 			}
 
-			if (mode == 0) {
-				FinishLikeVanilla(a_actor, a_object);
-			}
+			FinishLikeVanilla(a_actor, a_object);
 		}
 
 		// Every item unequip goes through here, for the same reason.
 		void UnequipItem(RE::ActorEquipManager* a_em, RE::Actor* a_actor, RE::TESBoundObject* a_object,
 			RE::ExtraDataList* a_xl)
 		{
-			const bool vanilla = Settings::EquipMode() == 0;
 			if (!a_xl) {
 				a_xl = StackList(a_actor, a_object, true);
 			}
 			a_em->UnequipObject(a_actor, a_object, a_xl, 1, nullptr,
-				!vanilla,  // queueEquip
-				false,     // forceEquip
-				true,      // playSounds
-				false);    // applyNow
-			if (vanilla) {
-				FinishLikeVanilla(a_actor, a_object);
-			}
+				false,  // queueEquip
+				false,  // forceEquip
+				true,   // playSounds
+				false); // applyNow
+			FinishLikeVanilla(a_actor, a_object);
 		}
 
 		// A book cannot be equipped -- the equip core only plays its sound and sends the
@@ -276,6 +252,78 @@ namespace HKS::EquipDispatch
 			}
 		}
 
+		// A spell cast from the hands. Powers, shouts and everything else in the voice slot
+		// are not: their key only ever equips, the way it always has.
+		[[nodiscard]] bool IsHandSpell(RE::TESForm* a_form)
+		{
+			return a_form->Is(RE::FormType::Spell) && !IsVoiceForm(a_form);
+		}
+
+		[[nodiscard]] bool IsTwoHandedSpell(RE::SpellItem* a_spell)
+		{
+			// Pointer compare, as in EquipSpellForm: never dereference a spell's slot.
+			constexpr RE::FormID kBoth = 0x13F45;
+			const auto*          slot = a_spell->GetEquipSlot();
+			return slot && slot == EquipSlot(kBoth);
+		}
+
+		// Which hands hold the spell right now.
+		[[nodiscard]] std::uint8_t SpellHands(RE::PlayerCharacter* a_player, RE::SpellItem* a_spell)
+		{
+			auto&        rt = a_player->GetActorRuntimeData();
+			std::uint8_t mask = kHandNone;
+			if (rt.selectedSpells[RE::Actor::SlotTypes::kRightHand] == a_spell) {
+				mask |= kHandRight;
+			}
+			if (rt.selectedSpells[RE::Actor::SlotTypes::kLeftHand] == a_spell) {
+				mask |= kHandLeft;
+			}
+			return mask;
+		}
+
+		// ActorEquipManager's own "take this spell out of that hand" (REL::ID 37946) -- what
+		// UnequipSlot calls for a spell. CommonLib has no name for it, which is why this used
+		// to say the engine could not unequip a spell at all.
+		void UnequipSpell(RE::ActorEquipManager* a_em, RE::Actor* a_actor, RE::SpellItem* a_spell,
+			RE::BGSEquipSlot* a_slot)
+		{
+			using func_t = void (*)(RE::ActorEquipManager*, RE::Actor*, RE::SpellItem*, RE::BGSEquipSlot*);
+			static REL::Relocation<func_t> func{ REL::RelocationID(37946, 38902) };
+			func(a_em, a_actor, a_spell, a_slot);
+		}
+
+		// Take the spell out of these hands (both slots at once for a two-handed spell).
+		void UnequipSpellHands(RE::ActorEquipManager* a_em, RE::PlayerCharacter* a_player,
+			RE::SpellItem* a_spell, std::uint8_t a_hands)
+		{
+			constexpr RE::FormID kRight = 0x13F42;
+			constexpr RE::FormID kLeft = 0x13F43;
+			constexpr RE::FormID kBoth = 0x13F45;
+			if (IsTwoHandedSpell(a_spell)) {
+				UnequipSpell(a_em, a_player, a_spell, EquipSlot(kBoth));
+				return;
+			}
+			if (a_hands & kHandRight) {
+				UnequipSpell(a_em, a_player, a_spell, EquipSlot(kRight));
+			}
+			if (a_hands & kHandLeft) {
+				UnequipSpell(a_em, a_player, a_spell, EquipSlot(kLeft));
+			}
+		}
+
+		// Is the spell already where its bind puts it? The hands it remembers, when it
+		// remembers any. Otherwise both: without a remembered hand the second press still
+		// fills the other hand, vanilla favorites' dual-cast (see EquipSpellForm), and it is
+		// the press after that which takes it off.
+		[[nodiscard]] bool SpellInPlace(RE::PlayerCharacter* a_player, RE::SpellItem* a_spell, std::uint8_t a_hands)
+		{
+			const auto held = SpellHands(a_player, a_spell);
+			if (IsTwoHandedSpell(a_spell)) {
+				return held != kHandNone;
+			}
+			return a_hands != kHandNone ? (held & a_hands) == a_hands : held == kHandBoth;
+		}
+
 		// Read one ExtraDataList's instance identity (ench/uid/health) for comparison.
 		void ReadListId(RE::ExtraDataList* a_xl, RE::FormID& a_ench, std::uint16_t& a_uid, std::int32_t& a_health)
 		{
@@ -293,21 +341,26 @@ namespace HKS::EquipDispatch
 			}
 		}
 
-		// Find the inventory ExtraDataList for the exact instance the hotkey is bound to
-		// (the enchanted/tempered copy, not a plain one of the same base form). Returns
-		// nullptr for fungible binds (no instance data), letting the game pick any copy.
+		// Find the inventory ExtraDataList for the copy the hotkey is bound to.
+		//
+		// The enchantment decides which copies qualify. Among them, the favorited one wins:
+		// every bound item carries the star, and the game keeps it on one physical copy
+		// through tempering and wear -- that copy is exactly what vanilla's own hotkeys
+		// equip (FavoritesHandler finds the row with the ExtraHotkey and toggles it). Failing
+		// that, the copy that still has the recorded temper, then any. A fungible bind with
+		// no starred copy returns nullptr and lets the game pick.
 		RE::ExtraDataList* FindInstanceList(RE::TESBoundObject* a_bound, const ItemId& a_id)
 		{
 			// uid ignored (see ItemId::Same) -- it never identifies a distinct row, and old
 			// co-saves may still carry a stale one.
-			if (a_id.ench == 0 && a_id.health == 0) {
-				return nullptr;
-			}
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			auto* changes = player ? player->GetInventoryChanges() : nullptr;
 			if (!changes || !changes->entryList) {
 				return nullptr;
 			}
+			RE::ExtraDataList* starred = nullptr;
+			RE::ExtraDataList* sameTemper = nullptr;
+			RE::ExtraDataList* sameEnchantment = nullptr;
 			for (auto* entry : *changes->entryList) {
 				if (!entry || entry->object != a_bound || !entry->extraLists) {
 					continue;
@@ -320,21 +373,36 @@ namespace HKS::EquipDispatch
 					std::uint16_t uid = 0;
 					std::int32_t  health = 0;
 					ReadListId(xl, ench, uid, health);
-					if (ench == a_id.ench && health == a_id.health) {
-						return xl;
+					if (ench != a_id.ench) {
+						continue;
+					}
+					if (!starred && xl->HasType(RE::ExtraDataType::kHotkey)) {
+						starred = xl;
+					}
+					if (!sameTemper && health == a_id.health) {
+						sameTemper = xl;
+					}
+					if (!sameEnchantment) {
+						sameEnchantment = xl;
 					}
 				}
 			}
-			return nullptr;
+			if (starred) {
+				return starred;
+			}
+			if (a_id.ench == 0 && a_id.health == 0) {
+				return nullptr;  // fungible: any copy will do
+			}
+			return sameTemper ? sameTemper : sameEnchantment;
 		}
 
 		// Count owned copies of a_bound that are interchangeable with the bound item --
-		// same enchantment and temper, ANY ExtraUniqueID. uid is deliberately ignored: it
+		// same enchantment, any temper (see ItemId::Same), ANY ExtraUniqueID. uid is deliberately ignored: it
 		// is only a per-instance tag. Vanilla stacks plain copies (uid 0), but mods like
 		// Wheeler stamp every weapon/armor copy with a unique ExtraUniqueID, so two
 		// otherwise-identical swords would look like distinct instances. For the dual-wield
 		// decision they are the same item.
-		std::int32_t CountMatchingInstances(RE::TESBoundObject* a_bound, RE::FormID a_ench, std::int32_t a_health)
+		std::int32_t CountMatchingInstances(RE::TESBoundObject* a_bound, RE::FormID a_ench)
 		{
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			if (!player) {
@@ -353,8 +421,8 @@ namespace HKS::EquipDispatch
 
 			auto* changes = player->GetInventoryChanges();
 			if (!changes || !changes->entryList) {
-				// No per-instance data at all -> every copy is plain (ench/health 0).
-				return (a_ench == 0 && a_health == 0) ? total : 0;
+				// No per-instance data at all -> every copy is plain (no enchantment).
+				return a_ench == 0 ? total : 0;
 			}
 
 			std::int32_t extraTotal = 0;
@@ -373,26 +441,26 @@ namespace HKS::EquipDispatch
 					ReadListId(xl, ench, uid, health);
 					const auto c = xl->GetCount();
 					extraTotal += c;
-					if (ench == a_ench && health == a_health) {
+					if (ench == a_ench) {
 						matchedExtra += c;
 					}
 				}
 			}
-			// Copies not covered by any extra list are plain (ench/health 0).
+			// Copies not covered by any extra list are plain (no enchantment).
 			const std::int32_t plain = total - extraTotal;
 			std::int32_t matched = matchedExtra;
-			if (plain > 0 && a_ench == 0 && a_health == 0) {
+			if (plain > 0 && a_ench == 0) {
 				matched += plain;
 			}
 			return matched;
 		}
 
-		// Return an inventory ExtraDataList matching (ench, health) -- any uid -- that is
+		// Return an inventory ExtraDataList with the enchantment -- any temper, any uid -- that is
 		// NOT currently worn, so the dual-wield path equips a *different* physical copy to
 		// the free hand. nullptr means "no distinct spare list" (plain stacked copies), in
 		// which case the caller lets the engine pick a copy.
 		RE::ExtraDataList* FindUnwornInstance(RE::TESBoundObject* a_bound, RE::FormID a_ench,
-			std::int32_t a_health, RE::ExtraDataList* a_skip = nullptr)
+			RE::ExtraDataList* a_skip = nullptr)
 		{
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			auto* changes = player ? player->GetInventoryChanges() : nullptr;
@@ -411,7 +479,7 @@ namespace HKS::EquipDispatch
 					std::uint16_t uid = 0;
 					std::int32_t  health = 0;
 					ReadListId(xl, ench, uid, health);
-					if (ench != a_ench || health != a_health) {
+					if (ench != a_ench) {
 						continue;
 					}
 					if (xl->HasType(RE::ExtraDataType::kWorn) || xl->HasType(RE::ExtraDataType::kWornLeft)) {
@@ -435,9 +503,9 @@ namespace HKS::EquipDispatch
 
 			if (a_id.hands == kHandBoth) {
 				EquipItem(a_em, a_player, a_bound, a_xl, 1, EquipSlot(kRight));
-				if (CountMatchingInstances(a_bound, a_id.ench, a_id.health) >= 2) {
+				if (CountMatchingInstances(a_bound, a_id.ench) >= 2) {
 					EquipItem(a_em, a_player, a_bound,
-						FindUnwornInstance(a_bound, a_id.ench, a_id.health, a_xl), 1, EquipSlot(kLeft));
+						FindUnwornInstance(a_bound, a_id.ench, a_xl), 1, EquipSlot(kLeft));
 				}
 				return;
 			}
@@ -469,11 +537,13 @@ namespace HKS::EquipDispatch
 			if (!changes || !changes->entryList) {
 				return false;
 			}
-			// Match the enchant/temper the bind names, not just the base object: an
+			// Match the enchantment the bind names, not just the base object: an
 			// enchanted cuirass and a plain one share a row, and taking the enchanted one
 			// off because the plain one's hotkey was pressed is the same class of mistake
-			// the instance-precise toggle exists to avoid. Wearing anything at all creates
-			// the extra-data list that carries kWorn, so a plain worn copy is found here.
+			// the instance-precise toggle exists to avoid. Not the temper: degradation mods
+			// rewrite it on worn gear with every hit (see ItemId::Same). Wearing anything at
+			// all creates the extra-data list that carries kWorn, so a plain worn copy is
+			// found here.
 			for (auto* entry : *changes->entryList) {
 				if (!entry || entry->object != a_bound || !entry->extraLists) {
 					continue;
@@ -487,7 +557,7 @@ namespace HKS::EquipDispatch
 					std::uint16_t uid = 0;
 					std::int32_t  health = 0;
 					ReadListId(xl, ench, uid, health);
-					if (ench == a_id.ench && health == a_id.health) {
+					if (ench == a_id.ench) {
 						return true;
 					}
 				}
@@ -519,6 +589,13 @@ namespace HKS::EquipDispatch
 			switch (form->GetFormType()) {
 			case RE::FormType::Spell:
 				if (auto* spell = form->As<RE::SpellItem>()) {
+					// A hand spell toggles like an item: already in place, the press takes it
+					// out of the hands it would have filled.
+					if (IsHandSpell(spell) && SpellInPlace(player, spell, a_id.hands)) {
+						const auto held = SpellHands(player, spell);
+						UnequipSpellHands(em, player, spell, a_id.hands != kHandNone ? (held & a_id.hands) : held);
+						break;
+					}
 					EquipSpellForm(player, em, spell, a_id.hands);
 				}
 				break;
@@ -555,17 +632,17 @@ namespace HKS::EquipDispatch
 
 					// --- Dual wield (runs BEFORE the instance-precise toggle) ---
 					// One-handed weapon already held in exactly one hand, with a second
-					// interchangeable copy (same enchant/temper, any ExtraUniqueID) in the
+					// interchangeable copy (same enchantment, any ExtraUniqueID) in the
 					// pack -> equip that copy to the free hand, matching vanilla favorites
-					// (two presses = dual wield). Placed first, and keyed on ench/temper
+					// (two presses = dual wield). Placed first, and keyed on the enchantment
 					// rather than uid, so it still fires when a mod (e.g. Wheeler) stamps a
 					// unique ExtraUniqueID on every weapon copy -- otherwise our bind reads
 					// as one distinct instance and the toggle below just puts it away.
 					if (!handMemory && dualWield && (inRight != inLeft) &&
-						CountMatchingInstances(bound, a_id.ench, a_id.health) >= 2) {
+						CountMatchingInstances(bound, a_id.ench) >= 2) {
 						constexpr RE::FormID kRight = 0x13F42;
 						constexpr RE::FormID kLeft = 0x13F43;
-						auto* freeXl = FindUnwornInstance(bound, a_id.ench, a_id.health);
+						auto* freeXl = FindUnwornInstance(bound, a_id.ench);
 						EquipItem(em, player, bound, freeXl, 1, EquipSlot(inRight ? kLeft : kRight));
 						break;
 					}
@@ -732,14 +809,23 @@ namespace HKS::EquipDispatch
 		}
 
 		// Take the whole set off. Consumables are skipped -- stripping a loadout must not
-		// drink the potion that is on the same key. Spells and shouts stay put: the engine
-		// offers no "unequip spell", and vanilla favorites never took one off either.
+		// drink the potion that is on the same key. Hand spells come off with it; powers and
+		// shouts stay put.
 		void UnequipSet(RE::PlayerCharacter* a_player, RE::ActorEquipManager* a_em,
 			const std::vector<ItemId>& a_items)
 		{
 			for (const auto& id : a_items) {
 				auto* form = RE::TESForm::LookupByID(id.form);
-				if (!form || !IsLoadoutGear(form)) {
+				if (!form) {
+					continue;
+				}
+				if (IsHandSpell(form)) {
+					auto*      spell = form->As<RE::SpellItem>();
+					const auto held = SpellHands(a_player, spell);
+					UnequipSpellHands(a_em, a_player, spell, id.hands != kHandNone ? (held & id.hands) : held);
+					continue;
+				}
+				if (!IsLoadoutGear(form)) {
 					continue;
 				}
 				auto* bound = form->As<RE::TESBoundObject>();
@@ -763,7 +849,23 @@ namespace HKS::EquipDispatch
 			bool allWorn = true;
 			for (const auto& id : a_items) {
 				auto* form = RE::TESForm::LookupByID(id.form);
-				if (!form || !IsLoadoutGear(form)) {
+				if (!form) {
+					continue;
+				}
+				// A hand spell is part of the loadout like a weapon: it stays in hand until
+				// something takes it out. In a group it only has to be in hand at all -- the
+				// group decides which hand, not the press.
+				if (IsHandSpell(form)) {
+					anyGear = true;
+					auto*      spell = form->As<RE::SpellItem>();
+					const auto held = SpellHands(player, spell);
+					if (id.hands != kHandNone ? (held & id.hands) != id.hands : held == kHandNone) {
+						allWorn = false;
+						break;
+					}
+					continue;
+				}
+				if (!IsLoadoutGear(form)) {
 					continue;
 				}
 				anyGear = true;
@@ -850,7 +952,9 @@ namespace HKS::EquipDispatch
 			// when it comes back), it is just skipped this press.
 			std::vector<ItemId> live;
 			live.reserve(items.size());
-			for (const auto& id : items) {
+			for (const auto& boundId : items) {
+				// Enchanted since it was bound? The bind follows the star to the new copy.
+				const auto id = Favorites::FollowStar(boundId);
 				const auto state = Favorites::Query(id.form);
 				if (state == Favorites::State::kUnfavorited) {
 					HotkeyManager::GetSingleton()->RemoveByItem(id);
@@ -913,7 +1017,7 @@ namespace HKS::EquipDispatch
 			return false;
 		}
 
-		EquipForm(a_id);
+		EquipForm(Favorites::FollowStar(a_id));
 
 		const auto now = std::chrono::steady_clock::now();
 		{

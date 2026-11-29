@@ -12,6 +12,7 @@ using namespace RE;
 #include <xbyak/xbyak.h>
 
 #include "FavoritesHook.h"
+#include "GamepadGate.h"
 #include "InputHandler.h"
 #include "InventoryIcons.h"
 #include "Localization.h"
@@ -21,6 +22,7 @@ using namespace RE;
 #include "Serialization.h"
 #include "Settings.h"
 #include "VanillaMigration.h"
+#include "WidgetKeycaps.h"
 
 static void SKSEMessageHandler(SKSE::MessagingInterface::Message* message)
 {
@@ -32,7 +34,9 @@ static void SKSEMessageHandler(SKSE::MessagingInterface::Message* message)
 			HKS::FavoritesHook::Install();
 			HKS::InventoryIcons::LoadResources();
 			HKS::InventoryIcons::Install();
+			HKS::WidgetKeycaps::Install();
 			HKS::MenuInputBlock::Install();
+			HKS::GamepadGate::Install();
 			HKS::InputHandler::Register();
 			HKS::PickupWatch::Register();
 		}

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <vector>
 
 namespace HKS
@@ -22,9 +23,9 @@ namespace HKS
 		static bool MenuProcessButton(RE::MenuEventHandler* a_this, RE::ButtonEvent* a_event);
 		static bool HandlerProcessButton(RE::FavoritesHandler* a_this, RE::ButtonEvent* a_event);
 
-		static inline REL::Relocation<decltype(&AdvanceMovie)>          _AdvanceMovie;
-		static inline REL::Relocation<decltype(&MenuCanProcess)>        _MenuCanProcess;
-		static inline REL::Relocation<decltype(&MenuProcessButton)>     _MenuProcessButton;
-		static inline REL::Relocation<decltype(&HandlerProcessButton)>  _HandlerProcessButton;
+		static inline std::atomic<decltype(&AdvanceMovie)>         _AdvanceMovie{ nullptr };
+		static inline std::atomic<decltype(&MenuCanProcess)>       _MenuCanProcess{ nullptr };
+		static inline std::atomic<decltype(&MenuProcessButton)>    _MenuProcessButton{ nullptr };
+		static inline std::atomic<decltype(&HandlerProcessButton)> _HandlerProcessButton{ nullptr };
 	};
 }

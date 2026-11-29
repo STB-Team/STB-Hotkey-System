@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Hotkey.h"
+
 namespace HKS::Favorites
 {
 	// Mark the form favorited (so it shows the star and appears in the Favorites menu
@@ -31,6 +33,14 @@ namespace HKS::Favorites
 	// vanilla F, or it left the inventory) so its keycap doesn't linger and reappear when
 	// the item returns. Returns true if anything was removed. Main thread.
 	bool PruneUnfavorited();
+
+	// A bound item that was enchanted since it was bound: the enchanting table makes a new
+	// copy and the game moves the star onto it, but the bind still names the old
+	// enchantment. When no copy with the bind's enchantment carries the star any more and
+	// exactly one starred copy of the same item with another enchantment is bound to
+	// nothing, that copy is the item -- the bind is pointed at it and the new identity
+	// returned. Otherwise a_id comes back unchanged. Main thread.
+	[[nodiscard]] ItemId FollowStar(const ItemId& a_id);
 
 	// Favorite the item currently selected in the open inventory/container menu, the way
 	// the game does (real InventoryEntryData via ItemList::GetSelectedItem + live list

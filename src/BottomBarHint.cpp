@@ -2,6 +2,7 @@
 
 #include "Localization.h"
 #include "MenuAssign.h"
+#include "Modifiers.h"
 #include "Settings.h"
 
 #include <string>
@@ -103,9 +104,13 @@ namespace HKS::BottomBarHint
 					return;
 				}
 
+				// The modifiers of the device the menu is drawing buttons for, as key codes.
 				// No hint for a modifier the menu uses itself -- it does nothing of ours there.
-				const auto assignKey = MenuAssign::UsableModifier(Settings::AssignModifier());
-				const auto groupKey = MenuAssign::UsableModifier(Settings::GroupModifier());
+				const auto device = Modifiers::MenuDevice();
+				const auto assignKey =
+					Modifiers::ToKeyCode(device, Modifiers::Usable(Modifiers::Kind::kAssign, device));
+				const auto groupKey =
+					Modifiers::ToKeyCode(device, Modifiers::Usable(Modifiers::Kind::kGroup, device));
 				bool       added = false;
 				if (assignKey != 0) {
 					added = AddHint(a_params.movie, panel, Localization::Get("$STB_HK_Hint_Assign"), assignKey);

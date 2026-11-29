@@ -1,9 +1,13 @@
 #include "MenuInputBlock.h"
 
+#include "GamepadGate.h"
 #include "InputHandler.h"
 #include "MenuAssign.h"
+#include "Modifiers.h"
 #include "Settings.h"
 
+#include <algorithm>
+#include <array>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -28,23 +32,29 @@ namespace HKS
 		// SkyUI-derived favorites menus only close on a plain TAB. The inventory survived
 		// only because it accepts either.
 		//
-		// So a release, or a repeat, is delivered if and only if its press was. Main thread
-		// only: MenuControls::ProcessEvent runs from the input dispatch. A stale entry (a
-		// release lost to alt-tab) can only ever cause an extra delivery, never an extra
-		// withhold, so nothing needs resetting.
+		// So a release, or a repeat, is delivered if and only if its press was. State is
+		// only touched by this sink's input dispatch, which may run on a serving thread.
+		// A stale entry (a release lost to alt-tab) can only ever cause an extra delivery,
+		// never an extra withhold, so nothing needs resetting.
 		std::unordered_set<std::uint64_t> g_delivered;
+
+		// MenuControls' own view of iGamepadHotkeyMode 1: B, Start, Back and the D-pad reach
+		// the game through here, so a gamepad hotkey on one of them is hidden here too.
+		GamepadGate::Tracker g_gamepadGate;
 
 		[[nodiscard]] std::uint64_t KeyOf(const RE::ButtonEvent* a_button)
 		{
 			return (static_cast<std::uint64_t>(a_button->device.get()) << 32) | a_button->GetIDCode();
 		}
 
-		// The two devices whose buttons can be withheld, and therefore need their releases
-		// kept in step. The gamepad is never touched: the menus need it to navigate at all.
+		// The devices whose buttons can be withheld, and therefore need their releases kept
+		// in step. Gamepad sticks are not buttons, so the list still moves under a held
+		// modifier the way the mouse wheel does.
 		[[nodiscard]] bool Tracked(const RE::ButtonEvent* a_button)
 		{
 			const auto device = a_button->device.get();
-			return device == RE::INPUT_DEVICE::kKeyboard || device == RE::INPUT_DEVICE::kMouse;
+			return device == RE::INPUT_DEVICE::kKeyboard || device == RE::INPUT_DEVICE::kMouse ||
+			       device == RE::INPUT_DEVICE::kGamepad;
 		}
 
 		// Should a fresh press be hidden from the menus while a modifier is held?
@@ -70,18 +80,19 @@ namespace HKS
 			return ui && !ui->IsMenuOpen(RE::Console::MENU_NAME) &&
 			       !ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME);
 		}
+
+		// One usable modifier and whether it is down at this point in the chain.
+		struct Modifier
+		{
+			RE::INPUT_DEVICE device = RE::INPUT_DEVICE::kNone;
+			std::uint32_t    id = 0;
+			bool             held = false;
+		};
 	}
 
 	bool MenuInputBlock::Blocking()
 	{
-		if (!Armed()) {
-			return false;
-		}
-		auto*      input = InputHandler::GetSingleton();
-		const auto assignKey = MenuAssign::UsableModifier(Settings::AssignModifier());
-		const auto groupKey = MenuAssign::UsableModifier(Settings::GroupModifier());
-		return (assignKey != 0 && input->IsHeld(RE::INPUT_DEVICE::kKeyboard, assignKey)) ||
-		       (groupKey != 0 && input->IsHeld(RE::INPUT_DEVICE::kKeyboard, groupKey));
+		return Armed() && Modifiers::AnyHeld();
 	}
 
 	RE::BSEventNotifyControl MenuInputBlock::ProcessEvent(
@@ -89,23 +100,38 @@ namespace HKS
 		RE::InputEvent* const*               a_event,
 		RE::BSTEventSource<RE::InputEvent*>* a_source)
 	{
-		if (!a_event || !*a_event) {
-			return _ProcessEvent(a_this, a_event, a_source);
+		const auto original = _ProcessEvent.load(std::memory_order_acquire);
+		if (!original) {
+			return RE::BSEventNotifyControl::kContinue;
 		}
 
-		const bool          armed = Armed();
-		// A modifier the menu uses for its own controls is left entirely to the menu.
-		const std::uint32_t assignKey = armed ? MenuAssign::UsableModifier(Settings::AssignModifier()) : 0;
-		const std::uint32_t groupKey = armed ? MenuAssign::UsableModifier(Settings::GroupModifier()) : 0;
-		auto*               input = InputHandler::GetSingleton();
-		const auto*         ue = RE::UserEvents::GetSingleton();
+		if (!a_event || !*a_event) {
+			return original(a_this, a_event, a_source);
+		}
+
+		const bool  armed = Armed();
+		auto*       input = InputHandler::GetSingleton();
+		const auto* ue = RE::UserEvents::GetSingleton();
 
 		// What is held, as of the start of this chain. Our input sink updates it only after
 		// MenuControls has been through the chain, so it lags by one dispatch; it is kept in
 		// step below as the chain itself presses and releases the modifiers, so a modifier
-		// and a key landing in the same frame still resolve in the right order.
-		bool assignHeld = armed && assignKey != 0 && input->IsHeld(RE::INPUT_DEVICE::kKeyboard, assignKey);
-		bool groupHeld = armed && groupKey != 0 && input->IsHeld(RE::INPUT_DEVICE::kKeyboard, groupKey);
+		// and a key landing in the same frame still resolve in the right order. A modifier
+		// the menu uses for its own controls is left entirely to the menu (Usable is 0).
+		std::array<Modifier, 4> mods{};
+		std::size_t             modCount = 0;
+		if (armed) {
+			for (const auto device : { RE::INPUT_DEVICE::kKeyboard, RE::INPUT_DEVICE::kGamepad }) {
+				for (const auto kind : { Modifiers::Kind::kAssign, Modifiers::Kind::kGroup }) {
+					if (const auto id = Modifiers::Usable(kind, device); id != 0) {
+						mods[modCount++] = { device, id, input->IsHeld(device, id) };
+					}
+				}
+			}
+		}
+		const auto anyHeld = [&]() {
+			return std::any_of(mods.begin(), mods.begin() + modCount, [](const Modifier& m) { return m.held; });
+		};
 
 		// Every event is walked -- tracking has to see presses that go through while nothing
 		// is held, or their releases would later be taken for strangers and withheld. The
@@ -119,7 +145,7 @@ namespace HKS
 		for (auto* e = *a_event; e; e = e->next) {
 			saved.emplace_back(e, e->next);
 
-			const bool blocking = assignHeld || groupHeld;
+			const bool blocking = anyHeld();
 			bool       deliver = true;
 
 			if (e->GetEventType() == RE::INPUT_EVENT_TYPE::kChar) {
@@ -128,8 +154,18 @@ namespace HKS
 				deliver = !blocking;
 			} else if (auto* button = e->AsButtonEvent(); button && Tracked(button)) {
 				const auto key = KeyOf(button);
+				const auto device = button->device.get();
+				const auto id = button->GetIDCode();
+				const auto mod = std::find_if(mods.begin(), mods.begin() + modCount,
+					[&](const Modifier& m) { return m.device == device && m.id == id; });
+				const bool isMod = mod != mods.begin() + modCount;
+
 				if (button->IsDown()) {
-					deliver = !(blocking && WithholdPress(button, ue));
+					// A gamepad modifier's own press is hidden too. Ctrl and Shift do nothing
+					// in a menu by themselves, but a pad button pressed alone is a menu command
+					// more often than not, and holding it to bind must not also run that.
+					const bool hideModifier = isMod && device == RE::INPUT_DEVICE::kGamepad;
+					deliver = !hideModifier && !(blocking && WithholdPress(button, ue));
 					if (deliver) {
 						g_delivered.insert(key);
 					}
@@ -139,15 +175,14 @@ namespace HKS
 					deliver = g_delivered.erase(key) > 0;  // release: only for a delivered press
 				}
 
-				if (armed && button->device.get() == RE::INPUT_DEVICE::kKeyboard) {
-					const auto id = button->GetIDCode();
-					if (assignKey != 0 && id == assignKey) {
-						assignHeld = button->IsPressed();
-					}
-					if (groupKey != 0 && id == groupKey) {
-						groupHeld = button->IsPressed();
-					}
+				if (isMod) {
+					mod->held = button->IsPressed();
 				}
+			}
+
+			// Stepped for every event, delivered or not, so its tracker stays in sync.
+			if (GamepadGate::Withhold(g_gamepadGate, e)) {
+				deliver = false;
 			}
 
 			if (!deliver) {
@@ -162,7 +197,7 @@ namespace HKS
 
 		// head may be null (everything withheld); vanilla handles an empty chain -- it just
 		// runs its own prologue/epilogue, which it would have run anyway.
-		const auto result = _ProcessEvent(a_this, &head, a_source);
+		const auto result = original(a_this, &head, a_source);
 
 		for (auto& [node, next] : saved) {
 			node->next = next;
@@ -173,7 +208,7 @@ namespace HKS
 	void MenuInputBlock::Install()
 	{
 		REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_MenuControls[0] };  // BSTEventSink<InputEvent*>
-		_ProcessEvent = vtbl.write_vfunc(0x1, &MenuInputBlock::ProcessEvent);
+		stle::write_vfunc(vtbl.address(), 0x1, &MenuInputBlock::ProcessEvent, _ProcessEvent);
 		logger::info("MenuControls::ProcessEvent hooked (menu keys withheld while assigning)");
 	}
 }

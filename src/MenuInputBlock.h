@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 namespace HKS
 {
 	// Stops menu keys from doing their normal job while a hotkey is being assigned.
@@ -37,6 +39,6 @@ namespace HKS
 			RE::InputEvent* const*               a_event,
 			RE::BSTEventSource<RE::InputEvent*>* a_source);
 
-		static inline REL::Relocation<decltype(&MenuInputBlock::ProcessEvent)> _ProcessEvent;
+		static inline std::atomic<decltype(&MenuInputBlock::ProcessEvent)> _ProcessEvent{ nullptr };
 	};
 }

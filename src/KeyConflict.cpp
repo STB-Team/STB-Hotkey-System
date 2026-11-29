@@ -29,6 +29,23 @@ namespace HKS::KeyConflict
 
 	std::string KeyName(std::uint32_t a_code)
 	{
+		if (a_code >= 266 && a_code < 282) {
+			static constexpr const char* kPad[] = {
+				"D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right", "Start", "Back",
+				"Left Stick", "Right Stick", "LB", "RB", "A", "B", "X", "Y", "LT", "RT"
+			};
+			return kPad[a_code - 266];
+		}
+		if (a_code >= 256 && a_code < 266) {
+			switch (a_code) {
+			case 256: return "Left Mouse";
+			case 257: return "Right Mouse";
+			case 258: return "Middle Mouse";
+			case 264: return "Wheel Up";
+			case 265: return "Wheel Down";
+			default: return "Mouse " + std::to_string(a_code - 256 + 1);
+			}
+		}
 		switch (a_code) {
 		// Modifiers / control keys
 		case 0x01: return "Esc";
@@ -110,7 +127,7 @@ namespace HKS::KeyConflict
 		}
 	}
 
-	std::string GameplayControl(std::uint32_t a_code)
+	std::string GameplayControl(RE::INPUT_DEVICE a_device, std::uint32_t a_id)
 	{
 		auto* controlMap = RE::ControlMap::GetSingleton();
 		if (!controlMap) {
@@ -118,7 +135,7 @@ namespace HKS::KeyConflict
 		}
 
 		const auto name = controlMap->GetUserEventName(
-			a_code, RE::INPUT_DEVICE::kKeyboard, RE::UserEvents::INPUT_CONTEXT_ID::kGameplay);
+			a_id, a_device, RE::UserEvents::INPUT_CONTEXT_ID::kGameplay);
 		if (name.empty() || IsVanillaHotkeySlot(name)) {
 			return {};
 		}

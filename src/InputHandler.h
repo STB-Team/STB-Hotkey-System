@@ -88,6 +88,7 @@ namespace HKS
 		// The modifier that opened the session. Only ITS release ends the session, so
 		// pressing the other modifier mid-hold can't cut the current one short.
 		std::uint32_t                     _capModKey = 0;
+		RE::INPUT_DEVICE                  _capModDevice = RE::INPUT_DEVICE::kKeyboard;
 		ItemId                            _capTarget;  // locked at the pending chord's first key
 		RE::INPUT_DEVICE                  _capDevice = RE::INPUT_DEVICE::kKeyboard;
 		std::unordered_set<std::uint32_t> _capChord;  // keys accumulated for the pending bind

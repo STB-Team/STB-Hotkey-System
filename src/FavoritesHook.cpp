@@ -4,6 +4,7 @@
 #include "HotkeyManager.h"
 #include "InputHandler.h"
 #include "MenuAssign.h"
+#include "Modifiers.h"
 #include "Settings.h"
 
 #include <string>
@@ -14,14 +15,12 @@ namespace HKS
 	{
 		constexpr const char* kItemListPath = "_root.MenuHolder.Menu_mc.itemList";
 
-		// Either assign modifier: the plain one or the group one.
-		bool AnyModifierHeld()
+		// Keyboard and gamepad presses can be swallowed while assigning; the mouse is left
+		// to the menu so the list stays clickable.
+		bool Swallowable(const RE::ButtonEvent* a_button)
 		{
-			auto*      input = InputHandler::GetSingleton();
-			const auto assignKey = MenuAssign::UsableModifier(Settings::AssignModifier());
-			const auto groupKey = MenuAssign::UsableModifier(Settings::GroupModifier());
-			return (assignKey != 0 && input->IsHeld(RE::INPUT_DEVICE::kKeyboard, assignKey)) ||
-			       (groupKey != 0 && input->IsHeld(RE::INPUT_DEVICE::kKeyboard, groupKey));
+			const auto device = a_button->device.get();
+			return device == RE::INPUT_DEVICE::kKeyboard || device == RE::INPUT_DEVICE::kGamepad;
 		}
 
 		// Lower sorts first: modifiers (Ctrl, Alt, Shift) ahead of normal keys.
@@ -79,8 +78,8 @@ namespace HKS
 					continue;
 				}
 
-				// Desired keycaps as DX scancodes, modifier first (the AS clip is the
-				// vanilla "Keyboard" symbol indexed by scancode -> gotoAndStop(code)).
+				// Desired keycaps as SkyUI key codes, modifier first (the AS clip is the
+				// vanilla button-art symbol indexed by key code -> gotoAndStop(code)).
 				std::uint32_t k1 = 0;
 				std::uint32_t k2 = 0;
 				std::uint32_t hands = 0;
@@ -103,10 +102,10 @@ namespace HKS
 							return ra != rb ? ra < rb : a < b;
 						});
 						if (!keys.empty()) {
-							k1 = keys[0];
+							k1 = Modifiers::ToKeyCode(hk->bind.device, keys[0]);
 						}
 						if (keys.size() > 1) {
-							k2 = keys[1];
+							k2 = Modifiers::ToKeyCode(hk->bind.device, keys[1]);
 						}
 					}
 				}
@@ -134,17 +133,26 @@ namespace HKS
 
 	void FavoritesHook::AdvanceMovie(RE::FavoritesMenu* a_this, float a_interval, std::uint32_t a_currentTime)
 	{
-		_AdvanceMovie(a_this, a_interval, a_currentTime);
+		const auto original = _AdvanceMovie.load(std::memory_order_acquire);
+		if (!original) {
+			return;
+		}
+		original(a_this, a_interval, a_currentTime);
 		PushBadges(a_this);
 	}
 
 	bool FavoritesHook::MenuCanProcess(RE::MenuEventHandler* a_this, RE::InputEvent* a_event)
 	{
+		const auto original = _MenuCanProcess.load(std::memory_order_acquire);
+		if (!original) {
+			return false;
+		}
+
 		// While the assign-modifier is held, force keyboard buttons through to
 		// ProcessButton (vanilla CanProcess would reject most keys, so our chord keys
 		// would never arrive). Outside assignment we defer to vanilla entirely.
 		if (a_event) {
-			if (auto* button = a_event->AsButtonEvent(); button && button->device.get() == RE::INPUT_DEVICE::kKeyboard) {
+			if (auto* button = a_event->AsButtonEvent(); button && Swallowable(button)) {
 				// Never claim the menu-cancel control -- it must always reach vanilla so
 				// the menu can be closed even if the modifier is seen as held (a stuck
 				// key would otherwise make the menu swallow every keystroke).
@@ -153,19 +161,24 @@ namespace HKS
 				// that key held for good (see MenuInputBlock).
 				auto*      ue = RE::UserEvents::GetSingleton();
 				const bool isCancel = ue && button->userEvent == ue->cancel;
-				if (button->IsPressed() && !isCancel && AnyModifierHeld()) {
+				if (button->IsPressed() && !isCancel && Modifiers::AnyHeld()) {
 					return true;
 				}
 			}
 		}
-		return _MenuCanProcess(a_this, a_event);
+		return original(a_this, a_event);
 	}
 
 	bool FavoritesHook::MenuProcessButton(RE::MenuEventHandler* a_this, RE::ButtonEvent* a_event)
 	{
+		const auto original = _MenuProcessButton.load(std::memory_order_acquire);
+		if (!original) {
+			return false;
+		}
+
 		// Blocking only -- chord capture lives in InputHandler (it reliably sees the
 		// modifier release, which vanilla CanProcess would otherwise swallow).
-		if (a_event && a_event->device.get() == RE::INPUT_DEVICE::kKeyboard) {
+		if (a_event && Swallowable(a_event)) {
 			// The cancel control is never swallowed -- the menu must stay closeable.
 			// Releases always pass, for the same reason CanProcess never claims them: the
 			// menu's own press/release bookkeeping -- vanilla FavoritesMenu latches on the
@@ -174,26 +187,33 @@ namespace HKS
 			const bool isCancel = ue && a_event->userEvent == ue->cancel;
 			if (!isCancel && a_event->IsPressed()) {
 				const std::uint32_t id = a_event->GetIDCode();
-				const bool          modHeld = AnyModifierHeld();
+				const bool          modHeld = Modifiers::AnyHeld();
+				const bool          numberKey = a_event->device.get() == RE::INPUT_DEVICE::kKeyboard &&
+				                       a_event->IsDown() && id >= 0x02 && id <= 0x0B;
 
 				// While assigning, swallow everything so vanilla never reacts; and always
 				// kill vanilla number-key (1..0) assignment -- our system owns hotkeys now.
-				if (modHeld || (a_event->IsDown() && id >= 0x02 && id <= 0x0B)) {
+				if (modHeld || numberKey) {
 					return true;
 				}
 			}
 		}
 
-		return _MenuProcessButton(a_this, a_event);
+		return original(a_this, a_event);
 	}
 
 	bool FavoritesHook::HandlerProcessButton(RE::FavoritesHandler* a_this, RE::ButtonEvent* a_event)
 	{
+		const auto original = _HandlerProcessButton.load(std::memory_order_acquire);
+		if (!original) {
+			return false;
+		}
+
 		if (a_event) {
 			// Keep the "open favorites menu" key working; drop everything else so the
 			// vanilla 1-8 equip path is dead and only our input sink fires hotkeys.
 			if (auto* ue = RE::UserEvents::GetSingleton(); ue && a_event->userEvent == ue->favorites) {
-				return _HandlerProcessButton(a_this, a_event);
+				return original(a_this, a_event);
 			}
 		}
 		return false;
@@ -202,14 +222,14 @@ namespace HKS
 	void FavoritesHook::Install()
 	{
 		REL::Relocation<std::uintptr_t> menuVtbl0{ RE::VTABLE_FavoritesMenu[0] };  // IMenu
-		_AdvanceMovie = menuVtbl0.write_vfunc(0x5, &FavoritesHook::AdvanceMovie);
+		stle::write_vfunc(menuVtbl0.address(), 0x5, &FavoritesHook::AdvanceMovie, _AdvanceMovie);
 
 		REL::Relocation<std::uintptr_t> menuVtbl1{ RE::VTABLE_FavoritesMenu[1] };  // MenuEventHandler
-		_MenuCanProcess = menuVtbl1.write_vfunc(0x1, &FavoritesHook::MenuCanProcess);
-		_MenuProcessButton = menuVtbl1.write_vfunc(0x5, &FavoritesHook::MenuProcessButton);
+		stle::write_vfunc(menuVtbl1.address(), 0x1, &FavoritesHook::MenuCanProcess, _MenuCanProcess);
+		stle::write_vfunc(menuVtbl1.address(), 0x5, &FavoritesHook::MenuProcessButton, _MenuProcessButton);
 
 		REL::Relocation<std::uintptr_t> handlerVtbl{ RE::VTABLE_FavoritesHandler[0] };
-		_HandlerProcessButton = handlerVtbl.write_vfunc(0x5, &FavoritesHook::HandlerProcessButton);
+		stle::write_vfunc(handlerVtbl.address(), 0x5, &FavoritesHook::HandlerProcessButton, _HandlerProcessButton);
 
 		logger::info("favorites hooks installed (badge + assign + vanilla off)");
 	}

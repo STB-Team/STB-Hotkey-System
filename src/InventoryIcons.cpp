@@ -4,6 +4,7 @@
 #include "Favorites.h"
 #include "Localization.h"
 #include "HotkeyManager.h"
+#include "Modifiers.h"
 #include "Settings.h"
 #include "swfhelper/ImportData.h"
 
@@ -54,6 +55,14 @@ namespace HKS
 			a_object->SetMember("STBench", RE::GFxValue{ static_cast<double>(id.ench) });
 			a_object->SetMember("STBuid", RE::GFxValue{ static_cast<double>(id.uid) });
 			a_object->SetMember("STBhealth", RE::GFxValue{ static_cast<double>(id.health) });
+
+			// Whether this row is the favorited copy. Every bound item is favorited, and the
+			// star sits on one particular copy -- the one vanilla's own hotkeys equip, and the
+			// one it follows through tempering and wear. Copies that differ only by temper
+			// match the same bind (see ItemId::Same), so the star is what keeps the keycap on
+			// the right row. Stamped as "not favorited" so a row without the stamp -- a spell
+			// in the magic menu -- reads as fine.
+			a_object->SetMember("STBnotFav", RE::GFxValue{ a_item->IsFavorited() ? 0.0 : 1.0 });
 		}
 
 		int DisplayRank(std::uint32_t a_sc)
@@ -96,16 +105,14 @@ namespace HKS
 				return ra != rb ? ra < rb : a < b;
 			});
 
-			// The keycap clip lays out keyboard scancodes directly, mouse buttons at
-			// frame +256, and gamepad at +266 (matches vanilla SetHotkeyIcon). Encode the
-			// device into the frame number the AS will gotoAndStop().
-			const std::uint32_t offset = (hk->bind.device == RE::INPUT_DEVICE::kMouse) ? 256 :
-			                             (hk->bind.device == RE::INPUT_DEVICE::kGamepad) ? 266 : 0;
+			// The keycap clip lays out keyboard scancodes directly, mouse buttons from frame
+			// 256 and gamepad buttons from 266 -- SkyUI key codes. A gamepad event id is a
+			// button mask, not an index, so it has to be translated, not offset.
 			if (!keys.empty()) {
-				a_k1 = keys[0] + offset;
+				a_k1 = Modifiers::ToKeyCode(hk->bind.device, keys[0]);
 			}
 			if (keys.size() > 1) {
-				a_k2 = keys[1] + offset;
+				a_k2 = Modifiers::ToKeyCode(hk->bind.device, keys[1]);
 			}
 		}
 
@@ -151,13 +158,11 @@ namespace HKS
 		// nothing to attach that would work everywhere. The row's own name field supplies
 		// the format, so the letters come out in the list's font at whatever size the INI
 		// asks for, with no font name hardcoded and nothing to embed.
-		void AttachHandLabel(RE::GFxValue* a_parent, RE::GFxValue* a_textField, std::uint32_t a_hands,
-			double a_x, double a_y)
+		void AttachHandLabel(RE::GFxValue* a_parent, const char* a_name, RE::GFxValue* a_textField,
+			std::uint32_t a_hands, double a_x, double a_y, std::int32_t a_depth)
 		{
-			constexpr const char* kName = "STBhkHand";
-
 			RE::GFxValue field;
-			a_parent->GetMember(kName, &field);
+			a_parent->GetMember(a_name, &field);
 
 			if (a_hands == 0 || !Settings::ShowHandLabel()) {
 				if (field.IsObject()) {
@@ -168,12 +173,12 @@ namespace HKS
 
 			if (!field.IsObject()) {
 				const RE::GFxValue args[6]{
-					RE::GFxValue{ kName }, RE::GFxValue{ 0x6FFFFFF2 },
+					RE::GFxValue{ a_name }, RE::GFxValue{ a_depth },
 					RE::GFxValue{ a_x }, RE::GFxValue{ a_y },
 					RE::GFxValue{ 60.0 }, RE::GFxValue{ 24.0 }
 				};
 				a_parent->Invoke("createTextField", nullptr, args, std::size(args));
-				if (!a_parent->GetMember(kName, &field) || !field.IsObject()) {
+				if (!a_parent->GetMember(a_name, &field) || !field.IsObject()) {
 					return;
 				}
 				field.SetMember("selectable", RE::GFxValue{ false });
@@ -206,6 +211,9 @@ namespace HKS
 				RE::GFxValue format;
 				if (a_textField->Invoke("getTextFormat", &format) && format.IsObject()) {
 					format.SetMember("size", RE::GFxValue{ static_cast<double>(Settings::HandLabelSize()) });
+					// The font, not the layout: a right-aligned name would push the letters to
+					// the far end of this field, away from the keycap.
+					format.SetMember("align", RE::GFxValue{ "left" });
 					field.Invoke("setTextFormat", nullptr, &format, 1);
 				}
 			}
@@ -312,8 +320,8 @@ namespace HKS
 			const double end1 = AttachKeycap(a_clip, "STBhk1", k1, 0x6FFFFFF0, x1, y, scale);
 			const double end2 = AttachKeycap(a_clip, "STBhk2", k2, 0x6FFFFFF1, x2, y, scale);
 
-			AttachHandLabel(a_clip, a_textField, hands,
-				(std::max)(end1, end2) + Settings::HandLabelGap(), y);
+			AttachHandLabel(a_clip, "STBhkHand", a_textField, hands,
+				(std::max)(end1, end2) + Settings::HandLabelGap(), y, 0x6FFFFFF2);
 		}
 
 		// Inventory/Magic/Container/etc: formatName(entryField, entryObject, state).
@@ -498,7 +506,8 @@ namespace HKS
 				// Keycaps can be switched off per menu; stamping zeros clears any that are
 				// already drawn, so the toggle takes effect without reopening the menu.
 				const bool playerSide = readNum("filterFlag") < 1024;
-				if (playerSide && Settings::IconsEnabled(a_kind)) {
+				const bool starredRow = readNum("STBnotFav") == 0;
+				if (playerSide && starredRow && Settings::IconsEnabled(a_kind)) {
 					if (const auto fid = static_cast<RE::FormID>(readNum("formId"))) {
 						ItemId id;
 						id.form = fid;
@@ -555,6 +564,37 @@ namespace HKS
 		{
 			SetupFavorites(a_this);
 			_pcFav(a_this);
+		}
+	}
+
+	namespace Keycaps
+	{
+		void ChordKeys(const ItemId& a_id, std::uint32_t& a_k1, std::uint32_t& a_k2, std::uint32_t& a_hands)
+		{
+			ChordScancodes(a_id, a_k1, a_k2, a_hands);
+		}
+
+		double Attach(RE::GFxValue* a_parent, const char* a_name, std::uint32_t a_code, std::int32_t a_depth,
+			double a_x, double a_y, double a_scale)
+		{
+			return AttachKeycap(a_parent, a_name, a_code, a_depth, a_x, a_y, a_scale);
+		}
+
+		void AttachHandLabel(RE::GFxValue* a_parent, const char* a_name, RE::GFxValue* a_textField,
+			std::uint32_t a_hands, double a_x, double a_y, std::int32_t a_depth)
+		{
+			HKS::AttachHandLabel(a_parent, a_name, a_textField, a_hands, a_x, a_y, a_depth);
+		}
+
+		void Import(RE::GFxMovieView* a_movie)
+		{
+			if (!a_movie) {
+				return;
+			}
+			ImportData::ImportResources(ImportData::GetMovieDefImpl(a_movie->GetMovieDef()), g_loadReq);
+			for (auto& req : g_loadReq) {
+				req.resources.clear();
+			}
 		}
 	}
 

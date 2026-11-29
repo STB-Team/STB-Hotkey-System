@@ -21,13 +21,15 @@ namespace HKS::MenuAssign
 	// "equip mode" key -- hold it and E eats or drinks straight from a body -- and Left
 	// Shift is the default group modifier.
 	//
-	// Reads the control keycodes SkyUI-shaped menus keep on their own object, once per
-	// menu opening; nothing is cached until the menu has loaded its config.
-	[[nodiscard]] bool MenuUsesKey(std::uint32_t a_scancode);
+	// The control keycodes SkyUI-shaped menus keep on their own object are read on the UI
+	// thread (never from here -- this runs from the input dispatch) once per menu opening;
+	// until they are in, no key counts as the menu's.
+	//
+	// a_code is a SkyUI key code (see Modifiers), which is also what the menu stores -- a
+	// keyboard scancode, or 266+ for a gamepad button while the menu runs on a gamepad.
+	[[nodiscard]] bool MenuUsesKey(std::uint32_t a_code);
 
-	// a_scancode, or 0 when the open menu uses it (see MenuUsesKey).
-	[[nodiscard]] std::uint32_t UsableModifier(std::uint32_t a_scancode);
-
-	// Forget the cached menu keys. Called at every assign-menu open and close.
+	// Forget the cached menu keys and queue a fresh read. Called at every menu open and
+	// close.
 	void InvalidateMenuKeys();
 }

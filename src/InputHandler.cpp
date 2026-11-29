@@ -5,6 +5,7 @@
 #include "HotkeyManager.h"
 #include "InventoryIcons.h"
 #include "KeyConflict.h"
+#include "Modifiers.h"
 #include "Localization.h"
 #include "MessageBox.h"
 #include "MenuAssign.h"
@@ -45,6 +46,7 @@ namespace HKS
 		// that share the assign path. Transient menus (cursor, tooltips) are ignored so an
 		// in-progress capture isn't dropped by an unrelated toggle.
 		const std::string_view name{ a_event->menuName.c_str() };
+
 		if (name != RE::FavoritesMenu::MENU_NAME &&
 			name != RE::InventoryMenu::MENU_NAME &&
 			name != RE::ContainerMenu::MENU_NAME &&
@@ -190,14 +192,14 @@ namespace HKS
 
 			// If one of the chord's keys already drives a vanilla gameplay control, pressing
 			// it in game would fire both. Ask before committing -- unless the player turned
-			// the check off, or this is a keyboard-less bind (mouse/gamepad aren't checked).
+			// the check off, or this is a mouse bind (mouse buttons aren't checked).
 			std::string clashKey;
 			std::string clashControl;
-			if (Settings::WarnKeyConflict() && bind.device == RE::INPUT_DEVICE::kKeyboard) {
+			if (Settings::WarnKeyConflict() && bind.device != RE::INPUT_DEVICE::kMouse) {
 				for (auto k : bind.keys) {
-					clashControl = KeyConflict::GameplayControl(k);
+					clashControl = KeyConflict::GameplayControl(bind.device, k);
 					if (!clashControl.empty()) {
-						clashKey = KeyConflict::KeyName(k);
+						clashKey = KeyConflict::KeyName(Modifiers::ToKeyCode(bind.device, k));
 						break;
 					}
 				}
@@ -253,10 +255,6 @@ namespace HKS
 		const bool          blockingOverlay = ui && (ui->IsMenuOpen(RE::Console::MENU_NAME) ||
                                               ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME));
 		const bool          assignOpen = MenuAssign::IsAssignMenuOpen() && !blockingOverlay;
-		// A modifier the open menu uses for its own controls is not ours in that menu -- see
-		// MenuAssign::MenuUsesKey. 0 means "no such modifier here".
-		const std::uint32_t modKey = MenuAssign::UsableModifier(Settings::AssignModifier());
-		const std::uint32_t groupKey = MenuAssign::UsableModifier(Settings::GroupModifier());
 
 		if (!assignOpen && _capturing) {  // menu closed mid-capture -> abandon
 			_capturing = false;
@@ -284,29 +282,31 @@ namespace HKS
 			}
 
 			// ---- assignment capture (an assign-menu open) ----
-			// The assign-modifier is a keyboard key; the chord it captures can be keyboard
-			// OR mouse keys (a chord stays single-device, set by its first key).
+			// The modifiers are keyboard keys or gamepad buttons (see Modifiers, which also
+			// leaves a key the open menu uses to that menu); the chord they capture can be
+			// keyboard, mouse or gamepad keys (a chord stays single-device, set by its first
+			// key).
 			if (assignOpen) {
 				// Two modifiers, same capture machinery: the assign one sets the chord to
 				// the single selected item, the group one stacks the item onto whatever the
 				// chord already holds. Which one opened the session decides for the whole
 				// hold, so the meaning can't change halfway through a bind.
-				const bool isModKey = device == RE::INPUT_DEVICE::kKeyboard &&
-				                      ((modKey != 0 && idCode == modKey) || (groupKey != 0 && idCode == groupKey));
-				if (isModKey) {
+				Modifiers::Kind kind = Modifiers::Kind::kAssign;
+				if (Modifiers::IsModifier(device, idCode, &kind)) {
 					if (button->IsDown() && !_capturing) {
 						// Open a capture session. The target is NOT locked here -- it's
 						// locked at each chord's first key-down (below), so between binds
 						// the selection can move freely (mouse-hover the next item) and you
 						// can bind several items in one modifier hold.
 						_capturing = true;
-						_capGroup = groupKey != 0 && idCode == groupKey && idCode != modKey;
+						_capGroup = kind == Modifiers::Kind::kGroup;
 						_capModKey = idCode;
+						_capModDevice = device;
 						_capChord.clear();
 						_capDown.clear();
 						_capTarget = {};
-						_capDevice = RE::INPUT_DEVICE::kKeyboard;
-					} else if (!pressed && _capturing && idCode == _capModKey) {
+						_capDevice = device;
+					} else if (!pressed && _capturing && device == _capModDevice && idCode == _capModKey) {
 						// Session modifier released -> commit any pending chord and close it.
 						CommitCapture();
 						_capturing = false;
@@ -314,7 +314,8 @@ namespace HKS
 					}
 					continue;  // a modifier key never fires a hotkey
 				}
-				if (_capturing && (device == RE::INPUT_DEVICE::kKeyboard || device == RE::INPUT_DEVICE::kMouse)) {
+				if (_capturing && (device == RE::INPUT_DEVICE::kKeyboard || device == RE::INPUT_DEVICE::kMouse ||
+									  device == RE::INPUT_DEVICE::kGamepad)) {
 					if (button->IsDown()) {
 						const std::size_t maxKeys = Settings::EnableChords() ? kMaxChord : 1;
 						if (_capChord.empty()) {
@@ -346,6 +347,16 @@ namespace HKS
 			// ---- firing ----
 			if (!pressed || !button->IsDown() || FiringSuppressed()) {
 				continue;  // only the completing down-stroke fires, never while paused
+			}
+
+			// iGamepadHotkeyMode 1: a gamepad hotkey needs its modifier held, and the modifier
+			// never fires one itself. GamepadGate hides the button from the game by the same
+			// rule, so the two always agree.
+			if (device == RE::INPUT_DEVICE::kGamepad && Settings::GamepadHotkeyMode() == 1) {
+				const auto modifier = Modifiers::GamepadHotkeyModifier();
+				if (modifier == 0 || idCode == modifier || !held.contains(modifier)) {
+					continue;
+				}
 			}
 
 			// Only a chord that CONTAINS idCode is returned, so the matched bind is one this
