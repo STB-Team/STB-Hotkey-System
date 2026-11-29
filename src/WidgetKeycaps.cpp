@@ -2,9 +2,11 @@
 
 #include "InventoryIcons.h"
 #include "Settings.h"
+#include "VTableHook.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <string>
 
@@ -43,9 +45,11 @@ namespace HKS
 			Slot{ "arrowText", "arrowIcon", "STBhkWA1", "STBhkWA2", "STBhkWAH", 0x6FFFFF0C },
 		};
 
-		REL::Relocation<void (*)(RE::IMenu*, float, std::uint32_t)> _advanceHud;
-		float                                                       g_elapsed = 0.0f;
-		const void*                                                 g_importedDef = nullptr;
+		using AdvanceHudFn = void (*)(RE::IMenu*, float, std::uint32_t);
+		std::atomic<AdvanceHudFn> g_advanceHud{ nullptr };
+		float                     g_elapsed = 0.0f;
+		const void*               g_importedDef = nullptr;
+		bool                      g_rendered = false;
 
 		// The identity of the copy worn in this hand: its enchantment and temper come off the
 		// extra list that carries the hand's worn flag. A bind names an exact instance, so an
@@ -249,7 +253,7 @@ namespace HKS
 			std::uint32_t k1 = 0;
 			std::uint32_t k2 = 0;
 			std::uint32_t hands = 0;
-			if (Settings::WidgetIcons() && a_id && hasField && HasText(text)) {
+			if (a_id && hasField && HasText(text)) {
 				Keycaps::ChordKeys(a_id, k1, k2, hands);
 			}
 			if (k1 == 0) {
@@ -336,6 +340,11 @@ namespace HKS
 
 		void Update()
 		{
+			const bool enabled = Settings::WidgetIcons();
+			if (!enabled && !g_rendered) {
+				return;
+			}
+
 			auto* ui = RE::UI::GetSingleton();
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			if (!ui || !player) {
@@ -349,10 +358,12 @@ namespace HKS
 
 			// The symbol goes into the movie's definition, which outlives the menu when it is
 			// hidden and shown again; import once per definition.
-			if (const void* def = movie->GetMovieDef(); def != g_importedDef) {
-				Keycaps::Import(movie);
-				g_importedDef = def;
-				logger::info("WidgetKeycaps: keycaps injected into {}", kWidgetMenu);
+			if (enabled) {
+				if (const void* def = movie->GetMovieDef(); def != g_importedDef) {
+					Keycaps::Import(movie);
+					g_importedDef = def;
+					logger::info("WidgetKeycaps: keycaps injected into {}", kWidgetMenu);
+				}
 			}
 
 			RE::GFxValue widget;
@@ -360,17 +371,34 @@ namespace HKS
 				return;
 			}
 
+			if (!enabled) {
+				for (const auto& slot : kSlots) {
+					RE::GFxValue text;
+					if (Get(widget, slot.text, text)) {
+						RestoreTextX(text);
+					}
+					HideSlot(widget, slot);
+				}
+				g_rendered = false;
+				return;
+			}
+
 			const auto ids = SlotItems(player);
 			for (std::size_t i = 0; i < kSlots.size(); ++i) {
 				RenderSlot(widget, kSlots[i], ids[i]);
 			}
+			g_rendered = true;
 		}
 
-		// HUDMenu::AdvanceMovie: runs every frame on the UI thread while the game is up, the
-		// safe place to touch another menu's movie.
+		// Кадровая UI-джоба. Другие владельцы фильма equipWidget_STB должны обращаться к
+		// Scaleform в этой же фазе, а не из игровых хуков.
 		void AdvanceHud(RE::IMenu* a_this, float a_interval, std::uint32_t a_time)
 		{
-			_advanceHud(a_this, a_interval, a_time);
+			const auto original = g_advanceHud.load(std::memory_order_acquire);
+			if (!original) {
+				return;
+			}
+			original(a_this, a_interval, a_time);
 			g_elapsed += a_interval;
 			if (g_elapsed < kTick) {
 				return;
@@ -383,7 +411,7 @@ namespace HKS
 	void WidgetKeycaps::Install()
 	{
 		REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_HUDMenu[0] };
-		_advanceHud = vtbl.write_vfunc(0x5, &AdvanceHud);
+		stle::write_vfunc(vtbl.address(), 0x5, &AdvanceHud, g_advanceHud);
 		logger::info("WidgetKeycaps installed (HUDMenu::AdvanceMovie)");
 	}
 }
